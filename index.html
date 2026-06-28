@@ -114,6 +114,17 @@
   }
 
   /* ---- Study screen ---- */
+  .practice-banner{
+    background: var(--accent-dim);
+    color: #cfdcff;
+    border: 1px solid var(--accent);
+    border-radius: 10px;
+    padding: 9px 12px;
+    font-size: 12px;
+    font-weight: 700;
+    text-align: center;
+    margin-bottom: 12px;
+  }
   .study-top{
     display:flex; align-items:center; justify-content:space-between;
     padding: 4px 0 14px;
@@ -315,6 +326,12 @@
     flex:1; background:var(--panel-2); border:1px solid var(--border); color:var(--text);
     font-size:12px; font-weight:600; padding:9px; border-radius:8px; cursor:pointer;
   }
+  .mini-btn:disabled{
+    opacity:0.4; cursor:not-allowed;
+  }
+  .practice-btn-col{
+    display:flex; flex-direction:column; gap:8px; margin-top:10px;
+  }
 
   /* ---- Presets ---- */
   .preset-item{
@@ -435,6 +452,7 @@
 
   <!-- STUDY -->
   <section class="screen" id="screen-study">
+    <div class="practice-banner" id="practice-mode-banner" style="display:none;">練習モード(記録には残りません)</div>
     <div class="study-top">
       <span class="study-progress-text"><span id="study-pos">0</span> / <span id="study-total">0</span></span>
       <button class="quit-btn" id="btn-quit-session">中断する</button>
@@ -481,14 +499,15 @@
   <section class="screen" id="screen-done">
     <div class="done-wrap">
       <div class="big">🎉</div>
-      <h2>今日のセッション完了</h2>
-      <p>お疲れさまでした。続けることが何より大事です。</p>
+      <h2 id="done-title">今日のセッション完了</h2>
+      <p id="done-desc">お疲れさまでした。続けることが何より大事です。</p>
       <div class="done-stats">
         <div><div class="n" id="done-total">0</div><div class="l">取り組んだ単語</div></div>
         <div><div class="n" id="done-correct">0</div><div class="l">即答できた</div></div>
       </div>
       <div class="struggle-note" id="struggle-note" style="display:none;"></div>
       <button class="start-btn secondary" id="btn-print-struggle" style="display:none; margin-top:0; margin-bottom:10px;">苦手単語リストを印刷</button>
+      <button class="start-btn secondary" id="btn-go-practice" style="display:none; margin-top:0; margin-bottom:10px;">今日やった単語を練習する</button>
       <button class="start-btn" id="btn-done-home" style="margin-top:0;">ホームへ戻る</button>
     </div>
   </section>
@@ -531,6 +550,20 @@
     <div class="settings-section">
       <h3>セクションの組み合わせ</h3>
       <div class="range-row">セクションの選択は、ホーム画面の「今日のセクション」から変更できます。</div>
+    </div>
+
+    <div class="settings-section">
+      <h3>練習モード</h3>
+      <div class="range-row">
+        今日学習した単語(復習・新規ともに)を、SRSの記録(段階や次回の復習日)には影響させずに何度でも練習できます。<br>
+        正解・不正解の判定はこの練習結果には残らず、覚えるための練習専用です。
+      </div>
+      <div id="practice-today-status" class="range-row" style="margin-top:8px; font-weight:700;"></div>
+      <div class="practice-btn-col">
+        <button class="mini-btn" id="btn-practice-all" style="width:100%;">今日やった単語をすべて練習</button>
+        <button class="mini-btn" id="btn-practice-miss1" style="width:100%;">1回以上間違えた単語を練習</button>
+        <button class="mini-btn" id="btn-practice-miss2" style="width:100%;">2回以上間違えた単語を練習</button>
+      </div>
     </div>
 
     <div class="settings-section">
@@ -664,15 +697,48 @@ function loadSettings(){
   }
   return merged;
 }
-function saveSettings(s){ saveJSON(SETTINGS_KEY, s); }
+function saveSettings(s){ return saveJSON(SETTINGS_KEY, s); }
 
 function loadPresets(){ return loadJSON(PRESETS_KEY, []); } // [{name, sections:[..]}]
-function savePresets(p){ saveJSON(PRESETS_KEY, p); }
+function savePresets(p){ return saveJSON(PRESETS_KEY, p); }
+
+var TODAY_LOG_KEY = 'word_srs_todaylog_v1';
+/* 今日の学習履歴(練習モード用)。SRSのprogressとは完全に別物。
+   { date: 'YYYY-MM-DD', words: { wordId: { missCount: n, lastKnew: bool } } }
+   日付が変わったら自動的に空になる。 */
+function loadTodayLog(){
+  var raw = loadJSON(TODAY_LOG_KEY, null);
+  var today = todayStr();
+  if(!raw || raw.date !== today){
+    return { date: today, words: {} };
+  }
+  return raw;
+}
+function saveTodayLog(log){
+  return saveJSON(TODAY_LOG_KEY, log);
+}
+function recordTodayLog(wordId, knew){
+  var log = state.todayLog;
+  if(log.date !== todayStr()){
+    log = { date: todayStr(), words: {} };
+  }
+  var entry = log.words[wordId] || { missCount: 0, lastKnew: false };
+  if(knew){
+    entry.lastKnew = true;
+  } else {
+    entry.missCount = (entry.missCount || 0) + 1;
+    entry.lastKnew = false;
+  }
+  log.words[wordId] = entry;
+  state.todayLog = log;
+  saveTodayLog(log);
+}
 
 var state = {
   progress: loadProgress(),
   settings: loadSettings(),
   presets: loadPresets(),
+  todayLog: loadTodayLog(),
   pickerSelection: null, // セクション選択画面の作業用一時状態
   session: null
 };
@@ -895,6 +961,11 @@ function saveCurrentPreset(){
 function startSession(){
   var items = buildTodaySession();
   if(items.length === 0) return;
+  startSessionWithItems(items, false);
+}
+
+function startSessionWithItems(items, isPractice){
+  if(items.length === 0) return;
 
   state.session = {
     queue: items.slice(),
@@ -905,10 +976,12 @@ function startSession(){
     current: null,
     direction: null,
     missCounts: {},       // wordId -> このセッション内での不正解回数
-    struggleWords: []      // 2回連続不正解になった単語(印刷対象)
+    struggleWords: [],    // 2回連続不正解になった単語(印刷対象)
+    isPractice: !!isPractice
   };
 
   showScreen('screen-study');
+  document.getElementById('practice-mode-banner').style.display = isPractice ? 'block' : 'none';
   nextCard();
 }
 
@@ -955,7 +1028,10 @@ function renderCard(){
   document.getElementById('session-fill').style.width = Math.max(0, Math.min(100,fillPct)) + '%';
 
   var statusBadge = document.getElementById('card-badge-status');
-  if(stage === 0){
+  if(s.isPractice){
+    statusBadge.textContent = '練習';
+    statusBadge.className = 'badge';
+  } else if(stage === 0){
     statusBadge.textContent = '新規';
     statusBadge.className = 'badge is-new';
   } else {
@@ -992,12 +1068,16 @@ function renderCard(){
   document.getElementById('answer-buttons').style.display = 'none';
 
   var nextStage = Math.min((stage || 0) + 1, 5);
-  var nextDaysLabel = (stage >= 5) ? '習得済みに' : ('次は' + STAGE_INTERVAL_DAYS[nextStage] + '日後');
+  var nextDaysLabel = s.isPractice ? '練習(記録には残りません)' : ((stage >= 5) ? '習得済みに' : ('次は' + STAGE_INTERVAL_DAYS[nextStage] + '日後'));
   document.getElementById('next-interval-label').textContent = nextDaysLabel;
 
   var currentMiss = s.missCounts[w.id] || 0;
   var noLabel = document.getElementById('no-interval-label');
-  noLabel.textContent = (currentMiss >= 1) ? '苦手リストへ' : 'このセッションでもう一度';
+  if(s.isPractice){
+    noLabel.textContent = (currentMiss >= 1) ? 'もう一度出ません' : 'もう一度練習';
+  } else {
+    noLabel.textContent = (currentMiss >= 1) ? '苦手リストへ' : 'このセッションでもう一度';
+  }
 }
 
 function revealAnswer(){
@@ -1010,6 +1090,27 @@ function answerCard(knew){
   var s = state.session;
   var w = s.current;
   var today = todayStr();
+
+  if(s.isPractice){
+    // 練習モード: SRSの記録(progress)もtodayLogも一切変更しない。
+    // カードの進み方(リトライ・苦手リスト振り分け)だけ同じ操作感で再現する。
+    if(knew){
+      s.correctCount++;
+    } else {
+      var prevMissP = s.missCounts[w.id] || 0;
+      var newMissP = prevMissP + 1;
+      s.missCounts[w.id] = newMissP;
+      if(newMissP >= 2){
+        s.struggleWords.push(w);
+      } else {
+        s.retryQueue.push(w);
+      }
+    }
+    s.doneCount++;
+    nextCard();
+    return;
+  }
+
   var p = state.progress[w.id] || { stage: 0, due: today };
 
   if(knew){
@@ -1043,6 +1144,7 @@ function answerCard(knew){
     }
   }
 
+  recordTodayLog(w.id, knew);
   s.doneCount++;
   saveProgress(state.progress);
   nextCard();
@@ -1055,16 +1157,32 @@ function finishSession(){
 
   var struggleBtn = document.getElementById('btn-print-struggle');
   var struggleNote = document.getElementById('struggle-note');
-  if(s.struggleWords.length > 0){
-    lastStruggleWords = s.struggleWords.slice();
-    struggleBtn.style.display = 'block';
-    struggleBtn.textContent = '苦手単語リストを印刷(' + s.struggleWords.length + '語)';
-    struggleNote.style.display = 'block';
-    struggleNote.textContent = '2回続けてわからなかった単語が ' + s.struggleWords.length + ' 語あります。';
-  } else {
-    lastStruggleWords = [];
+  var doneTitle = document.getElementById('done-title');
+  var doneDesc = document.getElementById('done-desc');
+  var donePracticeBtn = document.getElementById('btn-go-practice');
+
+  if(s.isPractice){
+    doneTitle.textContent = '練習セッション完了';
+    doneDesc.textContent = '練習はSRSの記録には反映されていません。気になる単語が減るまで何度でも練習できます。';
     struggleBtn.style.display = 'none';
     struggleNote.style.display = 'none';
+    donePracticeBtn.style.display = 'none';
+  } else {
+    doneTitle.textContent = '今日のセッション完了';
+    doneDesc.textContent = 'お疲れさまでした。続けることが何より大事です。';
+    donePracticeBtn.style.display = hasTodayLogWords() ? 'block' : 'none';
+
+    if(s.struggleWords.length > 0){
+      lastStruggleWords = s.struggleWords.slice();
+      struggleBtn.style.display = 'block';
+      struggleBtn.textContent = '苦手単語リストを印刷(' + s.struggleWords.length + '語)';
+      struggleNote.style.display = 'block';
+      struggleNote.textContent = '2回続けてわからなかった単語が ' + s.struggleWords.length + ' 語あります。';
+    } else {
+      lastStruggleWords = [];
+      struggleBtn.style.display = 'none';
+      struggleNote.style.display = 'none';
+    }
   }
 
   state.session = null;
@@ -1073,12 +1191,56 @@ function finishSession(){
 
 function quitSession(){
   if(!state.session) { showScreen('screen-home'); return; }
-  if(!confirm('セッションを中断してホームに戻りますか？(ここまでの回答は保存されています)')){
+  var msg = state.session.isPractice
+    ? '練習を中断してホームに戻りますか？(練習なので記録は失われません)'
+    : 'セッションを中断してホームに戻りますか？(ここまでの回答は保存されています)';
+  if(!confirm(msg)){
     return;
   }
   state.session = null;
   showScreen('screen-home');
   renderHome();
+}
+
+/* =========================================================
+   練習モード(SRSの記録には影響しない、今日触れた単語の練習)
+========================================================= */
+function hasTodayLogWords(){
+  var log = state.todayLog;
+  if(!log || log.date !== todayStr()) return false;
+  return Object.keys(log.words || {}).length > 0;
+}
+
+function getTodayLogWordsByFilter(filter){
+  // filter: 'all' | 'miss1' | 'miss2'
+  var log = state.todayLog;
+  if(!log || log.date !== todayStr()) return [];
+  var ids = Object.keys(log.words || {}).map(Number);
+
+  var filtered = ids.filter(function(id){
+    var entry = log.words[id];
+    if(filter === 'all') return true;
+    if(filter === 'miss1') return (entry.missCount || 0) >= 1;
+    if(filter === 'miss2') return (entry.missCount || 0) >= 2;
+    return true;
+  });
+
+  var words = filtered.map(function(id){ return WORD_MAP[id]; }).filter(Boolean);
+  // シャッフル
+  for(var i = words.length - 1; i > 0; i--){
+    var j = Math.floor(Math.random() * (i+1));
+    var tmp = words[i]; words[i] = words[j]; words[j] = tmp;
+  }
+  return words;
+}
+
+function startPracticeSession(filter){
+  var words = getTodayLogWordsByFilter(filter);
+  if(words.length === 0){
+    showToast('対象の単語がありません');
+    return;
+  }
+  startSessionWithItems(words, true);
 }
 
 /* =========================================================
@@ -1191,6 +1353,25 @@ function renderSettings(){
   var badge = document.getElementById('tts-support-badge');
   badge.textContent = ttsSupported ? '利用可能' : '利用不可';
   badge.className = 'badge' + (ttsSupported ? ' is-new' : '');
+
+  renderPracticeStatus();
+}
+
+function renderPracticeStatus(){
+  var statusEl = document.getElementById('practice-today-status');
+  var allWords = getTodayLogWordsByFilter('all');
+  var miss1Words = getTodayLogWordsByFilter('miss1');
+  var miss2Words = getTodayLogWordsByFilter('miss2');
+
+  if(allWords.length === 0){
+    statusEl.textContent = '今日はまだ単語に取り組んでいません。';
+  } else {
+    statusEl.textContent = '今日触れた単語: ' + allWords.length + '語(うち1回以上間違えた: ' + miss1Words.length + '語、2回以上間違えた: ' + miss2Words.length + '語)';
+  }
+
+  document.getElementById('btn-practice-all').disabled = allWords.length === 0;
+  document.getElementById('btn-practice-miss1').disabled = miss1Words.length === 0;
+  document.getElementById('btn-practice-miss2').disabled = miss2Words.length === 0;
 }
 
 function buildDebugReport(){
@@ -1407,6 +1588,10 @@ document.addEventListener('DOMContentLoaded', function(){
     out.textContent = buildDebugReport();
   });
 
+  document.getElementById('btn-practice-all').addEventListener('click', function(){ startPracticeSession('all'); });
+  document.getElementById('btn-practice-miss1').addEventListener('click', function(){ startPracticeSession('miss1'); });
+  document.getElementById('btn-practice-miss2').addEventListener('click', function(){ startPracticeSession('miss2'); });
+
   document.getElementById('btn-export-data').addEventListener('click', exportData);
   document.getElementById('btn-import-data').addEventListener('click', function(){
     document.getElementById('import-file-input').click();
@@ -1430,6 +1615,9 @@ document.addEventListener('DOMContentLoaded', function(){
     showScreen('screen-home'); renderHome();
   });
   document.getElementById('btn-print-struggle').addEventListener('click', openStruggleListPrint);
+  document.getElementById('btn-go-practice').addEventListener('click', function(){
+    startPracticeSession('all');
+  });
 
   // ページを離れる/閉じる直前にも保存を試みる(保険)
   window.addEventListener('beforeunload', function(){
